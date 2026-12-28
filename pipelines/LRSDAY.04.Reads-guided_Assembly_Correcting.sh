@@ -15,6 +15,7 @@ if [[ ${1:-} == --help ]]; then
         'Defaults: THREADS=8, OUTDIR=PREFIX, RUN_CRAQ=true. Use false to scaffold PREFIX.Final.fasta.raw.fa directly.' \
         'Rescaffolding work and PREFIX.assembly.final.* outputs are written in this Module 04 directory.' \
         'Overrides: READS_DIR, REF_GENOME_RAW, REF_GENOME_MASKED, SCAFFOLDER, GAP_SIZE, REF_CENTROMERES_FASTA.' \
+        'CEN_CORRECT=true enables conservative S288C RagTag join correction and retains unplaced records (default false).' \
         'Reruns replace final outputs after success; OUTDIR is replaced only when RUN_CRAQ=true.'
     exit 0
 fi
@@ -69,6 +70,13 @@ fi
 set +u
 source ../../env.sh
 set -u
+cen_correct=${CEN_CORRECT:-false}
+[[ $cen_correct == true || $cen_correct == false ]] || fail 'CEN_CORRECT must be true or false.'
+if [[ $cen_correct == true ]]; then
+    [[ $scaffolder == ragtag ]] || fail 'CEN_CORRECT requires RagTag.'
+    [[ -x ${blast_dir:-}/blastn ]] || fail 'CEN_CORRECT requires blastn.'
+    [[ -s $LRSDAY_HOME/data/S288C.centromere.fa && -s $LRSDAY_HOME/scripts/correct_centromere_scaffold_joins.py ]] || fail 'Missing S288C centromeres or correction script.'
+fi
 if [[ $run_craq_enabled == true ]]; then
     [[ -n ${craq_dir:-} && -x $craq_dir/craq ]] || fail 'CRAQ launcher is missing from the Conda environment.'
     [[ -f $craq_dir/../CRAQ/bin/craq && -f $craq_dir/../CRAQ/.source_commit ]] || \
@@ -209,12 +217,24 @@ rescaffold_corrected_genome() (
             -o "${prefix}_ragtag_out" ref_genome_noncore_masked.fa "$genome"
         source "$miniconda3_dir/deactivate"
         set -u
-        sed '/^>/s/_RagTag$//' "${prefix}_ragtag_out/ragtag.scaffold.fasta" > "$prefix.assembly.rescaffolded.fa"
+        if [[ $cen_correct == true ]]; then
+            "$blast_dir/blastn" -task blastn-short -dust no -evalue 1e-9 \
+                -query "$LRSDAY_HOME/data/S288C.centromere.fa" -subject "$genome" \
+                -outfmt '6 qseqid sseqid qlen qstart qend pident sstart send' \
+                -out "$prefix.cen_hits.tsv"
+            python3 "$LRSDAY_HOME/scripts/correct_centromere_scaffold_joins.py" \
+                --components "$genome" --hits "$prefix.cen_hits.tsv" \
+                --scaffolds "${prefix}_ragtag_out/ragtag.scaffold.fasta" \
+                --agp "${prefix}_ragtag_out/ragtag.scaffold.agp" \
+                --audit "$prefix.cen_audit.tsv" --output "$prefix.assembly.rescaffolded.fa"
+        else
+            sed '/^>/s/_RagTag$//' "${prefix}_ragtag_out/ragtag.scaffold.fasta" > "$prefix.assembly.rescaffolded.fa"
+        fi
     fi
     [[ -s $prefix.assembly.rescaffolded.fa ]] || fail 'Scaffolder produced an empty FASTA.'
 
     # Order chrI through chrXVI and chrMT, wrapping sequence lines at 60 bases.
-    awk '
+    awk -v keep_unplaced="$cen_correct" '
         BEGIN {
             split("I II III IV V VI VII VIII IX X XI XII XIII XIV XV XVI", roman, " ")
             for (i = 1; i <= 16; i++) rank["chr" roman[i]] = i
@@ -230,7 +250,7 @@ rescaffold_corrected_genome() (
         }
         { sequence[n] = sequence[n] $0 }
         END {
-            for (r = 1; r <= 17; r++)
+            for (r = 1; r <= (keep_unplaced == "true" ? 18 : 17); r++)
                 for (i = 1; i <= n; i++)
                     if (order[i] == r) {
                         print header[i]

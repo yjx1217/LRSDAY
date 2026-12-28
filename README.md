@@ -64,3 +64,28 @@ This protocol is designed for a desktop or computing server running an x86-64-bi
 * wget (https://www.gnu.org/software/wget/)
 * zlib and zlib-devel (https://zlib.net/)
 
+
+## Optional centromere check for Module 04
+
+For S288C-based *S. cerevisiae* assemblies, set `CEN_CORRECT=true` when
+running `LRSDAY.04.Reads-guided_Assembly_Correcting.sh` with RagTag.
+Use a separate project copy for a pilot. The script always publishes final
+files in the current Module 04 directory, even with a different CRAQ OUTDIR.
+The default is off and preserves the previous workflow.
+
+The check runs BLASTN-short against the actual input to RagTag (CRAQ output
+or raw FASTA), using `data/S288C.centromere.fa` independently of the plotting
+reference. Hits require E ≤ 1e-9, ≥90% query coverage and ≥85% identity.
+The script validates AGP components and gaps against both FASTAs. It removes
+only the intervening AGP gap when exactly two components each carry one
+distinct, globally unique hit, one matching the scaffold name and the other
+naming an absent chromosome. The components retain their scaffold orientation.
+Unplaced records follow the ordered chromosomes and count toward FASTA totals.
+
+Inspect `PREFIX.cen_hits.tsv` and `PREFIX.cen_audit.tsv` in the printed
+rescaffolding work directory. Positions are one-based and inclusive. Component
+bounds refer to the scaffold, hit positions to the original component and
+`gap_before` to the preceding AGP gap in bases. Review rows and within-component
+joins remain intact. Check split candidates against long reads and flanking
+synteny before adoption. Sequence hits alone cannot establish functional
+centromeres or exclude genuine chromosome fusions.
