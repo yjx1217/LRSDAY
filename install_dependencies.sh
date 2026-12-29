@@ -171,6 +171,8 @@ CANU_DOWNLOAD_URL="https://github.com/marbl/canu/releases/download/v${CANU_VERSI
 FLYE_VERSION="2.9.1" # released on 2021.08.22
 FLYE_DOWNLOAD_URL="https://github.com/fenderglass/Flye/archive/${FLYE_VERSION}.tar.gz"
 
+HIFIASM_VERSION="0.25.0" # released on 2025.03.16
+
 WTDBG2_VERSION="2.5" # 
 WTDBG2_GITHUB_COMMIT_VERSION="b77c565" # committed on 2020.12.11
 WTDBG2_DOWNLOAD_URL="https://github.com/ruanjue/wtdbg2.git"
@@ -784,6 +786,17 @@ if [ -z $(check_installed $flye_dir) ]; then
     $miniconda3_dir/conda install -y -c bioconda flye=${FLYE_VERSION} 
     source $miniconda3_dir/deactivate
     note_installed $flye_dir
+fi
+
+# ------------- Hifiasm -------------------
+echo ""
+echo "[$(timestamp)] Installing hifiasm ..."
+hifiasm_dir="$build_dir/hifiasm_conda_env/bin"
+if [ -z $(check_installed $hifiasm_dir) ]; then
+    cd $build_dir
+    clean "$build_dir/hifiasm_conda_env"
+    $miniconda3_dir/conda create -y -p $build_dir/hifiasm_conda_env --override-channels -c bioconda -c conda-forge hifiasm=${HIFIASM_VERSION}
+    note_installed $hifiasm_dir
 fi
 
 # --------------- wtdbg2 ------------------
@@ -1980,6 +1993,7 @@ echo "export hisat2_dir=${hisat2_dir}" >> env.sh
 echo "export canu_dir=${canu_dir}" >> env.sh
 # echo "export whatshap_dir=${whatshap_dir}" >> env.sh
 echo "export flye_dir=${flye_dir}" >> env.sh
+echo "export hifiasm_dir=${hifiasm_dir}" >> env.sh
 echo "export wtdbg2_dir=${wtdbg2_dir}" >> env.sh
 echo "export smartdenovo_dir=${smartdenovo_dir}" >> env.sh
 # echo "export raven_dir=${raven_dir}" >> env.sh

@@ -12,8 +12,12 @@ prefix="CPG_1a" # The file name prefix (only allowing strings of alphabetical le
 long_reads="./../00.Long_Reads/$prefix.filtlong.fastq.gz" # The file path of the long reads file (in fastq or fastq.gz format).
 long_reads_type="nanopore-raw" # The long reads data type. Use "pacbio-raw" or "pacbio-corrected" or "pacbio-hifi" or "nanopore-raw" or "nanopore-corrected" or "nanopore-hq" (QV20 reads). Default = "nanopore-raw" for the testing example.
 genome_size="12.5m" # The estimated genome size with the format of <number>[g|m|k], e.g. 12.5m for 12.5 Mb. Default = "12.5m".
-assembler="canu" # The long-read assembler to use. Use "canu" or "flye" or "wtdbg2" or "smartdenovo" or "shasta" or "canu-flye" or "canu-wtdbg2" or "canu-smartdenovo" or "canu-shasta". For "canu-flye", "canu-wtdbg2", "canu-smartdenovo", or "canu-shasta", the assembler canu is used first to generate error-corrected reads from the raw reads and then the assembler flye/wtdbg2/smartdenovo/shasta is used to assemble the genome. Default = "canu".
+assembler="canu" # The long-read assembler to use. Use "canu" or "flye" or "hifiasm" or "wtdbg2" or "smartdenovo" or "shasta" or "canu-flye" or "canu-wtdbg2" or "canu-smartdenovo" or "canu-shasta". For "canu-flye", "canu-wtdbg2", "canu-smartdenovo", or "canu-shasta", the assembler canu is used first to generate error-corrected reads from the raw reads and then the assembler flye/wtdbg2/smartdenovo/shasta is used to assemble the genome. Default = "canu".
 customized_canu_parameters="" # When assembler="canu" or "canu-flye", "canu-wtdbg2", "canu-smartdenovo", or "canu-shasta", users can set customized Canu assembly parameters here when needed. If users want to keep Canu's default parameters or when other assembler is used, simply leave it empty like customized_canu_parameters="". For example users could set customized_canu_parameters="correctedErrorRate=0.04" for high coverage (>60X) PacBio data and customized_canu_parameters="overlapper=mhap;utgReAlign=true" for high coverage (>60X) Nanopore data to improve the assembly speed. When assembling genomes with high heterozygosity, you can could set customized_canu_parameters="corOutCoverage=200;batOptions=-dg 3 -db 3 -dr 1 -ca 500 -cp 50" to avoid collasping haplotypes. As shown in these examples, more than one customized parameters can be set here as long as they are separeted by a semicolon and contained in a pair of double quotes (e.g. customized_canu_parameters="option1=XXX;option2=YYY;option3=ZZZ"). Please consult Canu's manual "http://canu.readthedocs.io/en/latest/faq.html#what-parameters-can-i-tweak" for advanced customization settings. Default = "" for the testing example.
+ploidy="haploid" # Ploidy mode when assembler="hifiasm": use "haploid" (adds -l0 to disable purge_dups) or "diploid" (phased hap1/hap2 + primary with optional auto --hom-cov retry). Default = "haploid".
+customized_hifiasm_parameters="" # When assembler="hifiasm", optional space-separated extra hifiasm flags (e.g. "--hom-cov 80" or "-s 0.55"). Leave empty for defaults. Default = "".
+hifiasm_auto_hom_cov_retry="yes" # When assembler="hifiasm" and ploidy="diploid", automatically retry with --hom-cov <peak_hom> if purge_dups hom_cov collapses below hifiasm_hom_cov_retry_ratio * peak_hom (skipped when --hom-cov is explicitly set in customized_hifiasm_parameters). Use "yes" or "no". Default = "yes".
+hifiasm_hom_cov_retry_ratio="0.65" # Threshold ratio (purge_hom_cov / peak_hom) triggering diploid --hom-cov auto-retry when assembler="hifiasm". Default = "0.65".
 threads=8 # The number of threads to use. Default = 8.
 vcf="yes" # Use "yes" if prefer to have vcf file generated to show SNP and INDEL differences between the assembled genome and the reference genome for their uniquely alignable regions. Otherwise use "no". Default = "yes".
 dotplot="yes" # Use "yes" if prefer to plot genome-wide dotplot based on the comparison with the reference genome below. Otherwise use "no". Default = "yes".
@@ -112,6 +116,22 @@ then
     fi
 fi
 
+gfa_to_fasta() {
+    local gfa="$1"
+    local fasta="$2"
+    if [[ ! -s "$gfa" ]]
+    then
+        echo "ERROR: expected GFA not found or empty: ${gfa}" >&2
+        exit 1
+    fi
+    awk '/^S/{print ">"$2"\n"$3}' "$gfa" > "$fasta"
+    if [[ ! -s "$fasta" ]] || ! grep -q "^>" "$fasta"
+    then
+        echo "ERROR: extracted FASTA is empty or invalid: ${fasta}" >&2
+        exit 1
+    fi
+}
+
 out_dir=${prefix}_${assembler}_out
 
 if [[ "$assembler" == "canu" ]]
@@ -184,6 +204,158 @@ then
 	-i 2
     source $miniconda3_dir/deactivate
     perl $LRSDAY_HOME/scripts/simplify_seq_name.pl -i $out_dir/assembly.fasta -o $prefix.assembly.$assembler.fa
+elif [[ "$assembler" == "hifiasm" ]]
+then
+    if [[ "$canu_triobinning_mode" == "yes" ]]
+    then
+        echo "ERROR: canu_triobinning_mode=\"yes\" is only supported when assembler=\"canu\"." >&2
+        exit 1
+    fi
+    if [[ -z "${hifiasm_dir:-}" || ! -x "$hifiasm_dir/hifiasm" ]]
+    then
+        echo "ERROR: hifiasm executable not found at \"${hifiasm_dir:-}/hifiasm\". Please check ../../env.sh and build/hifiasm_conda_env." >&2
+        exit 1
+    fi
+    if [[ ! -s "$long_reads" ]]
+    then
+        echo "ERROR: missing or empty long_reads file: ${long_reads}" >&2
+        exit 1
+    fi
+
+    hifiasm_base_args=()
+    if [[ "$long_reads_type" == "pacbio-hifi" ]]
+    then
+        hifiasm_base_args=(-f0)
+    elif [[ "$long_reads_type" == "nanopore-hq" || "$long_reads_type" == "nanopore-corrected" ]]
+    then
+        hifiasm_base_args=(--ont -f0)
+    elif [[ "$long_reads_type" == "nanopore-raw" ]]
+    then
+        echo "WARNING: long_reads_type=\"nanopore-raw\" mapped to hifiasm --ont -f0; hifiasm --ont is intended for high-accuracy R10/Q20+ ONT reads." >&2
+        hifiasm_base_args=(--ont -f0)
+    elif [[ "$long_reads_type" == "pacbio-raw" || "$long_reads_type" == "pacbio-corrected" ]]
+    then
+        echo "ERROR: hifiasm does not support long_reads_type=\"${long_reads_type}\"; use pacbio-hifi or nanopore-hq/nanopore-raw/nanopore-corrected (or switch assembler to flye/canu)." >&2
+        exit 1
+    else
+        echo "ERROR: unsupported long_reads_type for hifiasm: \"${long_reads_type}\"" >&2
+        exit 1
+    fi
+
+    if [[ "$ploidy" == "haploid" ]]
+    then
+        hifiasm_base_args+=(-l0)
+    elif [[ "$ploidy" != "diploid" ]]
+    then
+        echo "ERROR: unsupported ploidy for hifiasm (expected \"haploid\" or \"diploid\"): \"${ploidy}\"" >&2
+        exit 1
+    fi
+
+    if [[ "$hifiasm_auto_hom_cov_retry" != "yes" && "$hifiasm_auto_hom_cov_retry" != "no" ]]
+    then
+        echo "ERROR: hifiasm_auto_hom_cov_retry must be \"yes\" or \"no\" (got \"${hifiasm_auto_hom_cov_retry}\")." >&2
+        exit 1
+    fi
+
+    hifiasm_extra_args=()
+    if [[ -n "$customized_hifiasm_parameters" ]]
+    then
+        read -r -a hifiasm_extra_args <<< "$customized_hifiasm_parameters"
+    fi
+
+    has_explicit_hom_cov=0
+    effective_hom_cov=""
+    for ((i = 0; i < ${#hifiasm_extra_args[@]}; i++))
+    do
+        arg="${hifiasm_extra_args[$i]}"
+        if [[ "$arg" == "--hom-cov" ]]
+        then
+            has_explicit_hom_cov=1
+            if (( i + 1 < ${#hifiasm_extra_args[@]} ))
+            then
+                effective_hom_cov="${hifiasm_extra_args[$((i + 1))]}"
+            fi
+        elif [[ "$arg" == --hom-cov=* ]]
+        then
+            has_explicit_hom_cov=1
+            effective_hom_cov="${arg#--hom-cov=}"
+        fi
+    done
+
+    hifiasm_python="$miniconda3_dir/python3"
+    if [[ ! -x "$hifiasm_python" ]]
+    then
+        hifiasm_python="python3"
+    fi
+
+    mkdir -p "$out_dir"
+    hifiasm_prefix="$out_dir/$prefix.asm"
+    run1_log="$out_dir/$prefix.hifiasm.run1.log"
+    hifiasm_cmd=("$hifiasm_dir/hifiasm" -o "$hifiasm_prefix" -t "$threads" "${hifiasm_base_args[@]}" "${hifiasm_extra_args[@]}" "$long_reads")
+    echo "CMD: ${hifiasm_cmd[*]}"
+    "${hifiasm_cmd[@]}" 2>&1 | tee "$run1_log"
+
+    parse_flags=(--log "$run1_log" --sample-id "$prefix" --ploidy "$ploidy" --retry-ratio "$hifiasm_hom_cov_retry_ratio" --shell)
+    if [[ "$has_explicit_hom_cov" -eq 1 ]]
+    then
+        parse_flags+=(--explicit-hom-cov)
+    fi
+    eval "$("$hifiasm_python" "$LRSDAY_HOME/scripts/parse_hifiasm_log.py" "${parse_flags[@]}")"
+    echo "hifiasm diagnostics (run1): peak_hom=${ha_peak_hom} peak_het=${ha_peak_het} purge_hom_cov=${ha_purge_hom_cov} purge_dup_cov=${ha_purge_dup_cov} dedup_base=${ha_dedup_base} warnings=${ha_warnings}"
+
+    final_log="$run1_log"
+    hom_cov_retried="no"
+
+    if [[ "$ploidy" == "diploid" && "$hifiasm_auto_hom_cov_retry" == "yes" && "$ha_should_retry_hom_cov" == "yes" && "$ha_recommended_hom_cov" -gt 0 ]]
+    then
+        echo "WARNING: purge_dups hom_cov (${ha_purge_hom_cov}) collapsed below ${hifiasm_hom_cov_retry_ratio}x of k-mer peak_hom (${ha_peak_hom}); auto-retrying hifiasm with --hom-cov ${ha_recommended_hom_cov}"
+        retry_prefix="$out_dir/$prefix.asm_retry"
+        retry_log="$out_dir/$prefix.hifiasm.run2.log"
+        retry_cmd=("$hifiasm_dir/hifiasm" -o "$retry_prefix" -t "$threads" "${hifiasm_base_args[@]}" "${hifiasm_extra_args[@]}" --hom-cov "$ha_recommended_hom_cov" "$long_reads")
+        echo "CMD (retry): ${retry_cmd[*]}"
+        "${retry_cmd[@]}" 2>&1 | tee "$retry_log"
+        hifiasm_prefix="$retry_prefix"
+        final_log="$retry_log"
+        hom_cov_retried="yes"
+        effective_hom_cov="$ha_recommended_hom_cov"
+        eval "$("$hifiasm_python" "$LRSDAY_HOME/scripts/parse_hifiasm_log.py" --log "$retry_log" --sample-id "$prefix" --ploidy "$ploidy" --retry-ratio "$hifiasm_hom_cov_retry_ratio" --explicit-hom-cov --shell)"
+        echo "hifiasm diagnostics (retry): peak_hom=${ha_peak_hom} peak_het=${ha_peak_het} purge_hom_cov=${ha_purge_hom_cov} purge_dup_cov=${ha_purge_dup_cov} dedup_base=${ha_dedup_base} warnings=${ha_warnings}"
+    fi
+
+    stats_flags=(
+        --log "$final_log"
+        --sample-id "$prefix"
+        --ploidy "$ploidy"
+        --retry-ratio "$hifiasm_hom_cov_retry_ratio"
+        --retried "$hom_cov_retried"
+        --effective-hom-cov "$effective_hom_cov"
+        --out-tsv "$prefix.hifiasm_stats.tsv"
+    )
+    if [[ "$has_explicit_hom_cov" -eq 1 || "$hom_cov_retried" == "yes" ]]
+    then
+        stats_flags+=(--explicit-hom-cov)
+    fi
+    "$hifiasm_python" "$LRSDAY_HOME/scripts/parse_hifiasm_log.py" "${stats_flags[@]}"
+
+    p_gfa="${hifiasm_prefix}.bp.p_ctg.gfa"
+    [[ -s "$p_gfa" ]] || p_gfa="${hifiasm_prefix}.p_ctg.gfa"
+    gfa_to_fasta "$p_gfa" "$prefix.primary.fa"
+
+    rm -f "$prefix.hap1.fa" "$prefix.hap2.fa" "$prefix.hap1.stats.txt" "$prefix.hap2.stats.txt"
+    if [[ "$ploidy" == "diploid" ]]
+    then
+        h1_gfa="${hifiasm_prefix}.bp.hap1.p_ctg.gfa"
+        [[ -s "$h1_gfa" ]] || h1_gfa="${hifiasm_prefix}.hap1.p_ctg.gfa"
+        h2_gfa="${hifiasm_prefix}.bp.hap2.p_ctg.gfa"
+        [[ -s "$h2_gfa" ]] || h2_gfa="${hifiasm_prefix}.hap2.p_ctg.gfa"
+        if [[ -s "$h1_gfa" && -s "$h2_gfa" ]]
+        then
+            gfa_to_fasta "$h1_gfa" "$prefix.hap1.fa"
+            gfa_to_fasta "$h2_gfa" "$prefix.hap2.fa"
+        else
+            echo "WARNING: hifiasm did not produce non-empty hap1 and hap2 GFAs for diploid sample ${prefix} (sample may be homozygous or unlinked); keeping primary assembly only."
+        fi
+    fi
 elif [[ "$assembler" == "wtdbg2" ]]
 then
     mkdir $out_dir
@@ -317,17 +489,33 @@ then
     $shasta_dir/shasta --input $out_dir/$prefix.correctedReads.fasta --assemblyDirectory $out_dir/shasta --config $long_reads_type
     rm $out_dir/$prefix.correctedReads.fasta
     perl $LRSDAY_HOME/scripts/simplify_seq_name.pl -i $out_dir/shasta/Assembly.fasta -o $prefix.assembly.$assembler.fa
+else
+    echo "ERROR: unsupported assembler: \"${assembler}\"" >&2
+    exit 1
 fi
 
 if [[ "$canu_triobinning_mode" == "no" ]]
 then
-     ln -s $prefix.assembly.$assembler.fa $prefix.assembly.raw.fa
+    if [[ "$assembler" == "hifiasm" ]]
+    then
+        ln -sf "$prefix.primary.fa" "$prefix.assembly.raw.fa"
+    else
+        ln -sf "$prefix.assembly.$assembler.fa" "$prefix.assembly.raw.fa"
+    fi
     # generate assembly statistics
     perl $LRSDAY_HOME/scripts/cal_assembly_stats.pl -i $prefix.assembly.raw.fa -o $prefix.assembly.raw.stats.txt
+    if [[ "$assembler" == "hifiasm" && -s "$prefix.hap1.fa" && -s "$prefix.hap2.fa" ]]
+    then
+        perl $LRSDAY_HOME/scripts/cal_assembly_stats.pl -i $prefix.hap1.fa -o $prefix.hap1.stats.txt
+        perl $LRSDAY_HOME/scripts/cal_assembly_stats.pl -i $prefix.hap2.fa -o $prefix.hap2.stats.txt
+    fi
 
     # make the comparison between the assembled genome and the reference genome
-    $mummer4_dir/nucmer -t $threads --maxmatch --nosimplify -p $prefix.assembly.raw  ref_genome.fa $prefix.assembly.raw.fa 
-    $mummer4_dir/delta-filter -m $prefix.assembly.raw.delta > $prefix.assembly.raw.delta_filter
+    if [[ $vcf == "yes" || $dotplot == "yes" ]]
+    then
+        $mummer4_dir/nucmer -t $threads --maxmatch --nosimplify -p $prefix.assembly.raw  ref_genome.fa $prefix.assembly.raw.fa 
+        $mummer4_dir/delta-filter -m $prefix.assembly.raw.delta > $prefix.assembly.raw.delta_filter
+    fi
     
     # generate the vcf output
     if [[ $vcf == "yes" ]]
@@ -388,8 +576,15 @@ fi
 # clean up intermediate files
 if [[ $debug == "no" ]]
 then
-    rm *.delta
-    rm *.delta_filter
+    if [[ $vcf == "yes" || $dotplot == "yes" ]]
+    then
+        rm -f *.delta
+        rm -f *.delta_filter
+    fi
+    if [[ "$assembler" == "hifiasm" ]]
+    then
+        rm -f "$out_dir"/*.bin
+    fi
 
     if [[ "$canu_triobinning_mode" == "yes" ]]
     then
