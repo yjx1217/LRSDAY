@@ -15,6 +15,13 @@ Long-read sequencing technologies have become increasingly popular in genome pro
 
 ![LRSDAY_flowchart](https://github.com/yjx1217/LRSDAY/blob/master/LRSDAY_flowchart.png)
 
+## Key Updates (v1.8.x)
+For detailed usage and deployment notes, see [GUIDE.md](GUIDE.md).
+
+* **Assembly (`v1.8.1`)**: Added `hifiasm` (`0.25.0`) support in Module 01 (`LRSDAY.01.Long-read-based_Genome_Assembly.sh`) and `install_dependencies.sh`, including haploid/diploid modes, log diagnostics, and automatic diploid `--hom-cov` retry.
+* **Assembly correction (`v1.8.0`)**: Integrated CRAQ reads-guided mis-assembly correction into Module 04 (`LRSDAY.04.Reads-guided_Assembly_Correcting.sh`) alongside RagTag/Ragout rescaffolding, centromere-guided dotplots and candidate summary tables, and optional centromere-based scaffold join correction (`CEN_CORRECT=true`).
+* **Annotation (`v1.8.0`)**: Added multi-query Y′ isoform annotation (Module 13), EviAnn nuclear gene annotation (`09.Nuclear_Gene_Annotation_eviann`) for faster annotation, and the integrated `aa.annotation` workflow + resumable Make wrapper combining stages 08–15.
+
 
 ## Citations
 Jia-Xing Yue & Gianni Liti. (2018) Long-read sequencing data analysis for yeasts. *Nature Protocols*, 13:1213–1231. 
@@ -22,6 +29,8 @@ Jia-Xing Yue & Gianni Liti. (2018) Long-read sequencing data analysis for yeasts
 Jia-Xing Yue, Jing Li, Louise Aigrain, Johan Hallin, Karl Persson, Karen Oliver, Anders Bergström, Paul Coupland, Jonas Warringer, Marco Cosentino Lagomarsino, Gilles Fischer, Richard Durbin, Gianni Liti. (2017) Contrasting evolutionary genome dynamics between domesticated and wild yeasts. *Nature Genetics*, 49:913-924.
 
 ## Release history
+* v1.8.1 Released on 2026/12/29
+* v1.8.0 Released on 2026/12/28
 * v1.7.2 Released on 2023/03/20
 * v1.7.1 Released on 2023/01/28
 * v1.7.0 Released on 2022/12/31
@@ -63,29 +72,3 @@ This protocol is designed for a desktop or computing server running an x86-64-bi
 * virtualenv v15.1.0 or newer (https://virtualenv.pypa.io)
 * wget (https://www.gnu.org/software/wget/)
 * zlib and zlib-devel (https://zlib.net/)
-
-
-## Optional centromere check for Module 04
-
-For S288C-based *S. cerevisiae* assemblies, set `CEN_CORRECT=true` when
-running `LRSDAY.04.Reads-guided_Assembly_Correcting.sh` with RagTag.
-Use a separate project copy for a pilot. The script always publishes final
-files in the current Module 04 directory, even with a different CRAQ OUTDIR.
-The default is off and preserves the previous workflow.
-
-The check runs BLASTN-short against the actual input to RagTag (CRAQ output
-or raw FASTA), using `data/S288C.centromere.fa` independently of the plotting
-reference. Hits require E ≤ 1e-9, ≥90% query coverage and ≥85% identity.
-The script validates AGP components and gaps against both FASTAs. It removes
-only the intervening AGP gap when exactly two components each carry one
-distinct, globally unique hit, one matching the scaffold name and the other
-naming an absent chromosome. The components retain their scaffold orientation.
-Unplaced records follow the ordered chromosomes and count toward FASTA totals.
-
-Inspect `PREFIX.cen_hits.tsv` and `PREFIX.cen_audit.tsv` in the printed
-rescaffolding work directory. Positions are one-based and inclusive. Component
-bounds refer to the scaffold, hit positions to the original component and
-`gap_before` to the preceding AGP gap in bases. Review rows and within-component
-joins remain intact. Check split candidates against long reads and flanking
-synteny before adoption. Sequence hits alone cannot establish functional
-centromeres or exclude genuine chromosome fusions.

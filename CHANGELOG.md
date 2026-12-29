@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
+## [1.8.1] - 2026-12-29
+### Added
+- Support for `hifiasm` (`0.25.0`) in Module 01 (`LRSDAY.01.Long-read-based_Genome_Assembly.sh`) and `install_dependencies.sh`, including haploid/diploid modes, log diagnostics (`scripts/parse_hifiasm_log.py`), and automatic diploid `--hom-cov` retry.
+- Concise workflow guide in `GUIDE.md` covering Module 01 (`hifiasm`), updated Module 04, and `aa.annotation`.
+### Changed
+- Consolidated workflow update documentation by replacing `Updates.md` and `Project_Template/aa.annotation/README.md` with `GUIDE.md`, and updated `README.md` and `CHANGELOG.md`.
+
+## [1.8.0] - 2026-12-28
+### Added
+- **Assembly correction (Module 04)**: CRAQ reads-guided mis-assembly correction integrated with RagTag/Ragout rescaffolding (`LRSDAY.04.Reads-guided_Assembly_Correcting.sh`), reference centromere dotplot guides, dotplot candidate summary tables, and optional S288C centromere-guided scaffold join correction (`CEN_CORRECT=true`).
+- **Nuclear gene annotation (EviAnn)**: EviAnn Case 2 nuclear gene annotation module (`09.Nuclear_Gene_Annotation_eviann`) with tRNAscan-SE integration, pseudogene labeling, and iterative evidence reuse to improve annotation speed.
+- **Integrated annotation (`aa.annotation`)**: Single-script pipeline (`LRSDAY.aa.annotation.sh`) and resumable Make wrapper running stages 08–15 end to end with full-hierarchy GFF3 integration (`scripts/integrate_annotation_gff3.py`) and retained module-15 tidy exports.
+### Changed
+- **Y′ isoform annotation (Module 13)**: Multi-query Y′ element isoform annotation (`Yprime12clusters_header-renamed.fasta`) with target-coordinate overlap resolution and empty-FASTA protection before MUSCLE alignment.
+- Improved annotation temporary-directory isolation/cleanup, ProteinOrtho search backend selection (`diamond`/`blastp`), and dependency installer / Perl runtime compatibility.
+
 ## [1.7.2] - 2023-03-20
 ### Changed
 - Better support for historical PacBio RSII reads.
