@@ -5,3 +5,4 @@ tasks
 checks
 __pycache__
 .agents
+AGENTS.md
