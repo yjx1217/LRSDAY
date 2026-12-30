@@ -67,30 +67,21 @@ while (<$input_fh>) {
 	next;
     }
     my ($chr, $source, $type, $start, $end, $score, $strand, $phase, $attributes) = split '\t', $_;
-    my ($id, $original_name) = ($attributes =~ /ID=([^;]+);\S*Name=([^;]+)/);
-    # print "$_\n";
-    my @original_name = ();
-    if ($original_name =~ /\//) {
-	@original_name = split /\//, $original_name;
-    } else {
-	@original_name = ($original_name);
-    }
-    my %name = ();
-
-    # foreach my $n (@original_name) {
-    # 	if ($n !~ /\d+$/) {
-    # 	    $name{$n} = 1;
-    # 	}
-    # }
-
-    if (($type eq "gene") and (exists $ortho_map{$id})) {
+    if ($type eq "gene") {
+	my ($id) = ($attributes =~ /(?:^|;)ID=([^;]+)/);
+	defined $id or die "Gene record lacks an ID attribute: $_\n";
+	if (not exists $ortho_map{$id}) {
+	    print $output_fh "$_\n";
+	    next;
+	}
 	my $new_name = $ortho_map{$id};
-	my @new_name =();
-	if ($new_name =~ /\//){
+	my @new_name = ();
+	if ($new_name =~ /\//) {
 	    @new_name = split /\//, $new_name;
 	} else {
 	    @new_name = ($new_name);
 	}
+	my %name = ();
 	foreach my $n (@new_name) {
 	    if (not exists $name{$n}) {
 		$name{$n} = 1;
@@ -98,7 +89,12 @@ while (<$input_fh>) {
 	}
 	my @name = sort keys %name;
 	my $name = join '/', @name;
-        print $output_fh "$chr\t$source\t$type\t$start\t$end\t$score\t$strand\t$phase\tID=$id;Name=$name\n";
+	if ($attributes =~ /(?:^|;)Name=[^;]*/) {
+	    $attributes =~ s/(^|;)Name=[^;]*/$1Name=$name/;
+	} else {
+	    $attributes .= ";Name=$name";
+	}
+        print $output_fh "$chr\t$source\t$type\t$start\t$end\t$score\t$strand\t$phase\t$attributes\n";
     } else {
         print $output_fh "$_\n";
     }
@@ -152,5 +148,3 @@ sub parse_orthology_file {
     }
     return %orthology;
 }
-
-

@@ -25,16 +25,20 @@ my $gff_fh = read_file($gff);
 my %gff = parse_gff_file($gff_fh);
 close $gff_fh;
 
+# Index genes by sequence once instead of rescanning and resorting every gene
+# for each reference sequence.  Sorted IDs retain the previous tie order for
+# genes with identical coordinates.
+my %genes_by_chr = ();
+foreach my $gene_id (sort keys %gff) {
+    next if $gff{$gene_id}{'gene_type'} ne 'gene';
+    push @{$genes_by_chr{$gff{$gene_id}{'gene_chr'}}}, $gene_id;
+}
+
 my $output_fh = write_file($output);
 
 
 foreach my $chr (@refseq) { 
-    my @genes_on_chr = ();
-    foreach my $gene_id (sort keys %gff) {
-	if (($gff{$gene_id}{'gene_chr'} eq $chr) and ($gff{$gene_id}{'gene_type'} eq 'gene')) {
-	    push @genes_on_chr, $gene_id;
-	}
-    }
+    my @genes_on_chr = @{$genes_by_chr{$chr} // []};
     foreach my $gene_id (sort {$gff{$a}{'gene_start'} <=> $gff{$b}{'gene_start'} or $gff{$a}{'gene_end'} <=> $gff{$b}{'gene_end'}} @genes_on_chr) {
 	my $gene_name = $gff{$gene_id}{'gene_name'};
 	foreach my $mRNA_id (sort {$gff{$gene_id}{'mRNA'}{$a}{'mRNA_index'} <=> $gff{$gene_id}{'mRNA'}{$b}{'mRNA_index'}} keys %{$gff{$gene_id}{'mRNA'}}) {

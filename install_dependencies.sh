@@ -22,10 +22,31 @@ clean () {
 }
 
 download () {
-  url=$1
-  download_location=$2
-  echo "Downloading $url to $download_location"
-  wget -c --no-check-certificate $url -O $download_location
+    local source=$1
+    local download_location=$2
+    local local_path
+
+    if [[ $source == file://* ]]; then
+        local_path=${source#file://}
+    elif [[ -f $source ]]; then
+        local_path=$source
+    else
+        echo "Downloading $source to $download_location"
+        wget -c --no-check-certificate "$source" -O "$download_location"
+        return
+    fi
+
+    if [[ ! -f $local_path ]]; then
+        echo "Local dependency file does not exist: $local_path" >&2
+        return 1
+    fi
+    if [[ $local_path -ef $download_location ]]; then
+        echo "Using local dependency file: $local_path"
+        return
+    fi
+
+    echo "Copying local dependency file $local_path to $download_location"
+    cp -f -- "$local_path" "$download_location"
 }
 
 clone () {
@@ -136,6 +157,11 @@ NANOPLOT_VERSION="1.40.0" # released on 2022.04.08
 # for genome assembly
 MINIMAP2_VERSION="2.22" # released on 2021.08.07
 MINIMAP2_DOWNLOAD_URL="https://github.com/lh3/minimap2/releases/download/v${MINIMAP2_VERSION}/minimap2-${MINIMAP2_VERSION}_x64-linux.tar.bz2"
+CRAQ_COMMIT="63509381fe85c4bd5832f1c67d0279c823ce9592" # https://github.com/JiaoLaboratory/CRAQ
+CRAQ_DOWNLOAD_URL=${CRAQ_DOWNLOAD_URL:-"https://github.com/JiaoLaboratory/CRAQ/archive/${CRAQ_COMMIT}.tar.gz"}
+
+HISAT2_VERSION="2.2.1" # released on 2020.07.24
+HISAT2_DOWNLOAD_URL="https://github.com/DaehwanKimLab/hisat2/archive/refs/tags/v${HISAT2_VERSION}.tar.gz"
 
 CANU_VERSION="2.2" # released on 2021.08.27
 CANU_DOWNLOAD_URL="https://github.com/marbl/canu/releases/download/v${CANU_VERSION}/canu-${CANU_VERSION}.Linux-amd64.tar.xz"
@@ -144,6 +170,8 @@ CANU_DOWNLOAD_URL="https://github.com/marbl/canu/releases/download/v${CANU_VERSI
 
 FLYE_VERSION="2.9.1" # released on 2021.08.22
 FLYE_DOWNLOAD_URL="https://github.com/fenderglass/Flye/archive/${FLYE_VERSION}.tar.gz"
+
+HIFIASM_VERSION="0.25.0" # released on 2025.03.16
 
 WTDBG2_VERSION="2.5" # 
 WTDBG2_GITHUB_COMMIT_VERSION="b77c565" # committed on 2020.12.11
@@ -282,6 +310,9 @@ RAPSEARCH_DOWNLOAD_URL="https://sourceforge.net/projects/rapsearch2/files/RAPSea
 
 TRNASCAN_VERSION="1.3.1" #
 TRNASCAN_DOWNLOAD_URL="http://eddylab.org/software/tRNAscan-SE/tRNAscan-SE.tar.gz"
+
+EVIANN_VERSION="2.0.5"
+EVIANN_DOWNLOAD_URL="https://github.com/alekseyzimin/EviAnn_release/releases/download/v${EVIANN_VERSION}/EviAnn-${EVIANN_VERSION}.tar.gz"
 
 SNOSCAN_VERSION="0.9.1" #
 SNOSCAN_DOWNLOAD_URL="http://eddylab.org/software/snoscan/snoscan.tar.gz"
@@ -520,13 +551,14 @@ if [ -z $(check_installed $miniconda3_dir) ]; then
         $miniconda3_dir/conda config --add channels https://anaconda.mirrors.sjtug.sjtu.edu.cn/cloud/bioconda
         $miniconda3_dir/conda config --add channels https://anaconda.mirrors.sjtug.sjtu.edu.cn/cloud/conda-forge
     else 
-	$miniconda3_dir/conda config --add channels defaults
-	$miniconda3_dir/conda config --add channels bioconda
+	# $miniconda3_dir/conda config --add channels defaults
+    $miniconda3_dir/conda config --remove channels defaults
 	$miniconda3_dir/conda config --add channels conda-forge
+    $miniconda3_dir/conda config --add channels bioconda
     fi
     $miniconda3_dir/conda config --set show_channel_urls yes
     $miniconda3_dir/conda config --set ssl_verify no
-    $miniconda3_dir/conda config --set channel_priority flexible
+    $miniconda3_dir/conda config --set channel_priority strict
     cd $build_dir
     rm Miniconda3-${MINICONDA3_VERSION}-Linux-x86_64.sh 
     note_installed $miniconda3_dir
@@ -614,6 +646,24 @@ if [ -z $(check_installed $minimap2_dir) ]; then
 fi
 PATH=$minimap2_dir:${PATH}
 
+# --------------- HISAT2 ------------------
+echo ""
+echo "[$(timestamp)] Installing HISAT2 ..."
+hisat2_dir="$build_dir/hisat2-${HISAT2_VERSION}"
+if [ -z "$(check_installed "$hisat2_dir")" ]; then
+    cd "$build_dir"
+    clean "$build_dir/hisat2-${HISAT2_VERSION}"
+    echo "Download HISAT2-v${HISAT2_VERSION}"
+    download "$HISAT2_DOWNLOAD_URL" "hisat2-${HISAT2_VERSION}.tar.gz"
+    tar xvzf "hisat2-${HISAT2_VERSION}.tar.gz"
+    cd "$hisat2_dir"
+    make -j "$MAKE_JOBS"
+    cd "$build_dir"
+    rm "hisat2-${HISAT2_VERSION}.tar.gz"
+    note_installed "$hisat2_dir"
+fi
+PATH="$hisat2_dir:${PATH}"
+
 # --------------- samtools -----------------
 echo ""
 echo "[$(timestamp)] Installing samtools ..."
@@ -639,6 +689,57 @@ if [ -z $(check_installed $samtools_dir) ]; then
     note_installed $samtools_dir
 fi
 PATH="$samtools_dir:$htslib_dir:$tabix_dir:${PATH}"
+
+# --------------- CRAQ ------------------
+echo ""
+echo "[$(timestamp)] Installing CRAQ ..."
+craq_dir="$build_dir/craq_conda_env/bin"
+craq_source_dir="$build_dir/craq_conda_env/CRAQ"
+# Select Perl before creating the conda environment or removing an old one.
+craq_perl_bin="${CRAQ_PERL_BIN:-$(command -v perl || true)}"
+if [[ $craq_perl_bin != /* ]] || [ ! -x "$craq_perl_bin" ]; then
+    echo "CRAQ requires an existing Perl executable; set CRAQ_PERL_BIN to its absolute path." >&2
+    exit 1
+fi
+if ! "$craq_perl_bin" -MEncode -e '1'; then
+    echo "CRAQ Perl cannot load Encode; check the selected Perl and PERL5LIB: $craq_perl_bin" >&2
+    exit 1
+fi
+if [ -z "$(check_installed "$craq_dir")" ] || [ ! -x "$craq_dir/craq" ] || \
+    [ ! -f "$craq_source_dir/bin/craq" ] || \
+    [ "$(cat "$craq_source_dir/.source_commit" 2>/dev/null)" != "$CRAQ_COMMIT" ]; then
+    if [[ $CRAQ_DOWNLOAD_URL == file://* ]] && ! tar -tzf "${CRAQ_DOWNLOAD_URL#file://}" >/dev/null; then
+        echo "CRAQ source archive is missing or invalid: ${CRAQ_DOWNLOAD_URL#file://}" >&2
+        exit 1
+    fi
+    cd "$build_dir"
+    clean "$build_dir/craq_conda_env"
+    "$miniconda3_dir/conda" create -y --override-channels -c conda-forge -c bioconda \
+        -p "$build_dir/craq_conda_env" bc 'minimap2>=2.17' \
+        'python>=3.7' python_circos 'samtools>=1.3.1'
+    craq_archive="$build_dir/craq_conda_env/CRAQ-${CRAQ_COMMIT}.tar.gz"
+    download "$CRAQ_DOWNLOAD_URL" "$craq_archive"
+    mkdir "$craq_source_dir"
+    tar -xzf "$craq_archive" -C "$craq_source_dir" --strip-components=1
+    if [ ! -f "$craq_source_dir/bin/craq" ]; then
+        echo "CRAQ archive is incomplete: $craq_archive" >&2
+        exit 1
+    fi
+    rm "$craq_archive"
+    printf '%s\n' "$CRAQ_COMMIT" > "$craq_source_dir/.source_commit"
+fi
+# Refresh the launcher even when the conda environment is already installed.
+{
+    printf '%s\n' '#!/usr/bin/env bash'
+    printf 'exec %q %q "$@"\n' "$craq_perl_bin" "$craq_source_dir/bin/craq"
+} > "$craq_dir/craq"
+chmod +x "$craq_dir/craq"
+if [ ! -x "$craq_dir/craq" ]; then
+    echo "CRAQ executable not found: $craq_dir/craq" >&2
+    exit 1
+fi
+note_installed "$craq_dir"
+PATH="$craq_dir:${PATH}"
 
 # ------------- Canu -------------------
 echo ""
@@ -685,6 +786,17 @@ if [ -z $(check_installed $flye_dir) ]; then
     $miniconda3_dir/conda install -y -c bioconda flye=${FLYE_VERSION} 
     source $miniconda3_dir/deactivate
     note_installed $flye_dir
+fi
+
+# ------------- Hifiasm -------------------
+echo ""
+echo "[$(timestamp)] Installing hifiasm ..."
+hifiasm_dir="$build_dir/hifiasm_conda_env/bin"
+if [ -z $(check_installed $hifiasm_dir) ]; then
+    cd $build_dir
+    clean "$build_dir/hifiasm_conda_env"
+    $miniconda3_dir/conda create -y -p $build_dir/hifiasm_conda_env --override-channels -c bioconda -c conda-forge hifiasm=${HIFIASM_VERSION}
+    note_installed $hifiasm_dir
 fi
 
 # --------------- wtdbg2 ------------------
@@ -1299,6 +1411,28 @@ if [ -z $(check_installed $trnascan_dir) ]; then
     note_installed $trnascan_dir
 fi
 
+# --------------- EviAnn ------------------
+eviann_root="$build_dir/EviAnn-${EVIANN_VERSION}"
+eviann_dir="$eviann_root/bin"
+echo ""
+echo "[$(timestamp)] Installing EviAnn ..."
+if [ -z "$(check_installed "$eviann_dir")" ]; then
+    cd "$build_dir"
+    clean "$eviann_root"
+    echo "Download EviAnn-v${EVIANN_VERSION} release"
+    download "$EVIANN_DOWNLOAD_URL" "EviAnn-${EVIANN_VERSION}.tar.gz"
+    tar xvzf "EviAnn-${EVIANN_VERSION}.tar.gz"
+    cd "$eviann_root"
+    ./install.sh
+    cd "$build_dir"
+    rm "EviAnn-${EVIANN_VERSION}.tar.gz"
+    if [ ! -x "$eviann_dir/eviann.sh" ]; then
+        echo "EviAnn installation did not produce $eviann_dir/eviann.sh"
+        exit 1
+    fi
+    note_installed "$eviann_dir"
+fi
+
 # --------------- snoscan ------------------
 snoscan_dir="$build_dir/snoscan-${SNOSCAN_VERSION}"
 echo ""
@@ -1854,9 +1988,12 @@ echo "export miniconda3_dir=${miniconda3_dir}" >> env.sh
 echo "export porechop_dir=${porechop_dir}" >> env.sh
 echo "export filtlong_dir=${filtlong_dir}" >> env.sh
 echo "export minimap2_dir=${minimap2_dir}" >> env.sh
+echo "export craq_dir=${craq_dir}" >> env.sh
+echo "export hisat2_dir=${hisat2_dir}" >> env.sh
 echo "export canu_dir=${canu_dir}" >> env.sh
 # echo "export whatshap_dir=${whatshap_dir}" >> env.sh
 echo "export flye_dir=${flye_dir}" >> env.sh
+echo "export hifiasm_dir=${hifiasm_dir}" >> env.sh
 echo "export wtdbg2_dir=${wtdbg2_dir}" >> env.sh
 echo "export smartdenovo_dir=${smartdenovo_dir}" >> env.sh
 # echo "export raven_dir=${raven_dir}" >> env.sh
@@ -1901,6 +2038,7 @@ echo "export snap_dir=${snap_dir}" >> env.sh
 echo "export ZOE=${snap_dir}/Zoe" >> env.sh
 echo "export rapsearch_dir=${rapsearch_dir}" >> env.sh
 echo "export trnascan_dir=${trnascan_dir}" >> env.sh
+echo "export eviann_dir=${eviann_dir}" >> env.sh
 echo "export snoscan_dir=${snoscan_dir}" >> env.sh
 echo "export repeatmasker_dir=${repeatmasker_dir}" >> env.sh
 echo "export trf_dir=${trf_dir}" >> env.sh

@@ -6,9 +6,9 @@ source ./../../env.sh
 
 #######################################
 # set project-specific variables
-prefix="CPG_1a" # The file name prefix (only allowing strings of alphabetical letters, numbers, and underscores) for the processing sample. Default = "CPG_1a" for the testing example.         
+prefix="$1" # Required sample prefix.
 
-genome="./../06.Mitochondrial_Genome_Assembly_Improvement/$prefix.assembly.mt_improved.fa" # The file name of the input genome assembly.
+genome="$prefix.assembly.rescaffolded.fa" # Input genome in the current directory.
 
 
 #######################################

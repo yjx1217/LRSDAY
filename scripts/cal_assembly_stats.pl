@@ -22,7 +22,11 @@ my @input = ();
 my %input = ();
 parse_fasta_file($input_fh, \%input, \@input);
 
-my $output_fh = write_file($output);
+die "No FASTA records in $input; assembly statistics require nonempty sequences\n" unless @input;
+foreach my $id (@input) {
+    die "Empty FASTA sequence '$id' in $input. Check upstream relabeling and modification-list IDs.\n"
+        unless length $input{$id};
+}
 
 my %base_count = ();
 my @base = qw(A T G C N);
@@ -66,11 +70,13 @@ $base_pct{'AT'} =  ($base_count{'AT'} * 100) / $total_sequence_length;
 $base_pct{'GC'} =  ($base_count{'GC'} * 100) / $total_sequence_length;
 $base_pct{'AT'} =  sprintf("%.2f", $base_pct{'AT'});
 $base_pct{'GC'} =  sprintf("%.2f", $base_pct{'GC'});
-$base_pct{'AT_adjusted'} = ($base_count{'AT'} * 100)/($base_count{'AT'} + $base_count{'GC'});
-$base_pct{'GC_adjusted'} = ($base_count{'GC'} * 100)/($base_count{'AT'} + $base_count{'GC'});
-$base_pct{'AT_adjusted'} =  sprintf("%.2f", $base_pct{'AT_adjusted'});
-$base_pct{'GC_adjusted'} =  sprintf("%.2f", $base_pct{'GC_adjusted'});
+my $canonical_count = $base_count{'AT'} + $base_count{'GC'};
+$base_pct{'AT_adjusted'} = $canonical_count
+    ? sprintf("%.2f", $base_count{'AT'} * 100 / $canonical_count) : 'NA';
+$base_pct{'GC_adjusted'} = $canonical_count
+    ? sprintf("%.2f", $base_count{'GC'} * 100 / $canonical_count) : 'NA';
 
+my $output_fh = write_file($output);
 print $output_fh "total sequence count: $total_sequence_count\n";
 print $output_fh "total sequence length: $total_sequence_length\n";
 print $output_fh "min sequence length: $min_length\n";
@@ -130,6 +136,7 @@ sub parse_fasta_file {
     my $seq_name = "";
     while (<$fh>) {
         chomp;
+        s/\r$//;
         if (/^\s*$/) {
             next;
         } elsif (/^\s*\#/) {

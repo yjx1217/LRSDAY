@@ -26,6 +26,15 @@ my $input_fh = read_file($input);
 my %gff = parse_gff_file($input_fh);
 close $input_fh;
 
+# Index features by sequence once.  The previous implementation rescanned and
+# resorted every gene for each reference sequence, which becomes expensive for
+# fragmented assemblies.  Starting from sorted IDs preserves the old tie order
+# for features with identical coordinates.
+my %genes_by_chr = ();
+foreach my $gene_id (sort keys %gff) {
+    push @{$genes_by_chr{$gff{$gene_id}{'gene_chr'}}}, $gene_id;
+}
+
 my $output_fh = write_file($output);
 
 print $output_fh "##gff-version 3\n";
@@ -37,12 +46,7 @@ foreach my $chr (@refseq) {
 
 my $gene_index = 0;
 foreach my $chr (@refseq) { 
-    my @genes_on_chr = ();
-    foreach my $gene_id (sort keys %gff) {
-	if ($gff{$gene_id}{'gene_chr'} eq $chr) {
-	    push @genes_on_chr, $gene_id;
-	}
-    }
+    my @genes_on_chr = @{$genes_by_chr{$chr} // []};
     foreach my $gene_id (sort {$gff{$a}{'gene_start'} <=> $gff{$b}{'gene_start'} or $gff{$a}{'gene_end'} <=> $gff{$b}{'gene_end'}} @genes_on_chr) {
 	my $gene_name = $gff{$gene_id}{'gene_name'};
 	my $gene_type = $gff{$gene_id}{'gene_type'};
@@ -169,13 +173,16 @@ sub parse_gff_file {
     my $gene_type;
     my $mobile_element_type;
     my $mRNA_index;
+    my %mRNA_gene;
     while (<$fh>) {
 	chomp;
 	/^##FASTA/ and last;
 	/^#/ and next;
 	my ($chr, $source, $type, $start, $end, $score, $strand, $phase, $attributes) = split /\t/, $_;
+	my %attribute = parse_attributes($attributes);
 	if ($type eq "gene") {
-	    ($gene_id, $gene_name) = ($attributes =~ /ID=([^;]+);\S*Name=([^;]+)/);
+	    $gene_id = $attribute{'ID'} // die "gene record lacks an ID attribute: $_\n";
+	    $gene_name = $attribute{'Name'} // $gene_id;
 	    if ($gene_id =~ /^trnascan/) {
 		$gene_type = "tRNA";
 		next;
@@ -197,7 +204,8 @@ sub parse_gff_file {
 	    $mRNA_index = 0;
 	} elsif ($type =~ /(centromere|rRNA|tRNA)/) {
 	    $gene_type = $type;
-	    ($gene_id, $gene_name) = ($attributes =~ /ID=([^;]+);\S*Name=([^;]+)/);
+	    $gene_id = $attribute{'ID'} // die "$type record lacks an ID attribute: $_\n";
+	    $gene_name = $attribute{'Name'} // $gene_id;
 	    $gff{$gene_id}{'gene_name'} = $gene_name;
 	    $gff{$gene_id}{'gene_type'} = $gene_type;
             $gff{$gene_id}{'gene_chr'} = $chr;
@@ -209,7 +217,10 @@ sub parse_gff_file {
             $gff{$gene_id}{'gene_phase'} = $phase;
 	} elsif ($type =~ /(mobile_element)/) {
 	    $gene_type = $type;
-	    ($gene_id, $gene_name, $mobile_element_type) = ($attributes =~ /ID=([^;]+);\S*Name=([^;]+);mobile_element_type=([^;]+)/);
+	    $gene_id = $attribute{'ID'} // die "$type record lacks an ID attribute: $_\n";
+	    $gene_name = $attribute{'Name'} // $gene_id;
+	    $mobile_element_type = $attribute{'mobile_element_type'}
+		// die "$type record lacks a mobile_element_type attribute: $_\n";
 	    $gff{$gene_id}{'gene_name'} = $gene_name;
 	    $gff{$gene_id}{'gene_type'} = $gene_type;
 	    $gff{$gene_id}{'mobile_element_type'} = $mobile_element_type;
@@ -234,54 +245,68 @@ sub parse_gff_file {
 	    $gff{$gene_id}{'gene_score'} = $score;
 	    $gff{$gene_id}{'gene_phase'} = $phase;
 	} elsif ($type eq "mRNA") {
-	    my ($mRNA_id, $gene_id) = ($attributes =~ /ID=([^;]+);\S*Parent=([^;]+)/);
-	    if (exists $gff{$gene_id}) {
+	    my $mRNA_id = $attribute{'ID'} // die "mRNA record lacks an ID attribute: $_\n";
+	    my $parent_gene_id = $attribute{'Parent'} // die "mRNA record lacks a Parent attribute: $_\n";
+	    if (exists $gff{$parent_gene_id}) {
 		$mRNA_index++;
-		$gff{$gene_id}{'mRNA'}{$mRNA_id}{'mRNA_index'} = $mRNA_index;
-		$gff{$gene_id}{'mRNA'}{$mRNA_id}{'mRNA_chr'} = $chr;
-		$gff{$gene_id}{'mRNA'}{$mRNA_id}{'mRNA_start'} = $start;
-		$gff{$gene_id}{'mRNA'}{$mRNA_id}{'mRNA_end'} = $end;
-		$gff{$gene_id}{'mRNA'}{$mRNA_id}{'mRNA_strand'} = $strand;
-		$gff{$gene_id}{'mRNA'}{$mRNA_id}{'mRNA_source'} = $source;
-		$gff{$gene_id}{'mRNA'}{$mRNA_id}{'mRNA_score'} = $score;
-		$gff{$gene_id}{'mRNA'}{$mRNA_id}{'mRNA_phase'} = $phase;
+		$mRNA_gene{$mRNA_id} = $parent_gene_id;
+		$gff{$parent_gene_id}{'mRNA'}{$mRNA_id}{'mRNA_index'} = $mRNA_index;
+		$gff{$parent_gene_id}{'mRNA'}{$mRNA_id}{'mRNA_chr'} = $chr;
+		$gff{$parent_gene_id}{'mRNA'}{$mRNA_id}{'mRNA_start'} = $start;
+		$gff{$parent_gene_id}{'mRNA'}{$mRNA_id}{'mRNA_end'} = $end;
+		$gff{$parent_gene_id}{'mRNA'}{$mRNA_id}{'mRNA_strand'} = $strand;
+		$gff{$parent_gene_id}{'mRNA'}{$mRNA_id}{'mRNA_source'} = $source;
+		$gff{$parent_gene_id}{'mRNA'}{$mRNA_id}{'mRNA_score'} = $score;
+		$gff{$parent_gene_id}{'mRNA'}{$mRNA_id}{'mRNA_phase'} = $phase;
 	    } else {
-		die "cannot find matching gene record for the mRNA $mRNA_id derived from the gene $gene_id\n"
+		die "cannot find matching gene record for the mRNA $mRNA_id derived from the gene $parent_gene_id\n"
 	    }
 	} elsif ($type eq "exon") {
-	    my ($exon_id, $mRNA_id) = ($attributes =~ /ID=([^;]+);\S*Parent=([^;]+)/);
+	    my $exon_id = $attribute{'ID'} // die "exon record lacks an ID attribute: $_\n";
+	    my $mRNA_id = $attribute{'Parent'} // die "exon record lacks a Parent attribute: $_\n";
 	    if ($exon_id =~ /^trnascan/) {
 		next;
 	    } elsif ($exon_id =~ /^snoscan/) {
 		next;
-	    } elsif (exists $gff{$gene_id}{'mRNA'}{$mRNA_id}) {
+	    } elsif (defined $mRNA_gene{$mRNA_id} && exists $gff{$mRNA_gene{$mRNA_id}}{'mRNA'}{$mRNA_id}) {
+		my $parent_gene_id = $mRNA_gene{$mRNA_id};
 		my $exon_index = $start;
-		$gff{$gene_id}{'mRNA'}{$mRNA_id}{'exon'}{$exon_index}{'exon_chr'} = $chr;
-		$gff{$gene_id}{'mRNA'}{$mRNA_id}{'exon'}{$exon_index}{'exon_start'} = $start;
-		$gff{$gene_id}{'mRNA'}{$mRNA_id}{'exon'}{$exon_index}{'exon_end'} = $end;
-		$gff{$gene_id}{'mRNA'}{$mRNA_id}{'exon'}{$exon_index}{'exon_strand'} = $strand;
-		$gff{$gene_id}{'mRNA'}{$mRNA_id}{'exon'}{$exon_index}{'exon_source'} = $source;
-		$gff{$gene_id}{'mRNA'}{$mRNA_id}{'exon'}{$exon_index}{'exon_score'} = $score;
-		$gff{$gene_id}{'mRNA'}{$mRNA_id}{'exon'}{$exon_index}{'exon_phase'} = $phase;
+		$gff{$parent_gene_id}{'mRNA'}{$mRNA_id}{'exon'}{$exon_index}{'exon_chr'} = $chr;
+		$gff{$parent_gene_id}{'mRNA'}{$mRNA_id}{'exon'}{$exon_index}{'exon_start'} = $start;
+		$gff{$parent_gene_id}{'mRNA'}{$mRNA_id}{'exon'}{$exon_index}{'exon_end'} = $end;
+		$gff{$parent_gene_id}{'mRNA'}{$mRNA_id}{'exon'}{$exon_index}{'exon_strand'} = $strand;
+		$gff{$parent_gene_id}{'mRNA'}{$mRNA_id}{'exon'}{$exon_index}{'exon_source'} = $source;
+		$gff{$parent_gene_id}{'mRNA'}{$mRNA_id}{'exon'}{$exon_index}{'exon_score'} = $score;
+		$gff{$parent_gene_id}{'mRNA'}{$mRNA_id}{'exon'}{$exon_index}{'exon_phase'} = $phase;
 	    } else {
 		die "cannot find matching mRNA record for the exon $exon_id derived from the mRNA $mRNA_id\n"
 	    }
 	} elsif ($type eq "CDS") {
-            my ($cds_id, $mRNA_id) = ($attributes =~ /ID=([^;]+);\S*Parent=([^;]+)/);
-            if (exists $gff{$gene_id}{'mRNA'}{$mRNA_id}) {
-                my $cds_index = $start;
-                $gff{$gene_id}{'mRNA'}{$mRNA_id}{'cds'}{$cds_index}{'cds_chr'} = $chr;
-                $gff{$gene_id}{'mRNA'}{$mRNA_id}{'cds'}{$cds_index}{'cds_start'} = $start;
-                $gff{$gene_id}{'mRNA'}{$mRNA_id}{'cds'}{$cds_index}{'cds_end'} = $end;
-                $gff{$gene_id}{'mRNA'}{$mRNA_id}{'cds'}{$cds_index}{'cds_strand'} = $strand;
-                $gff{$gene_id}{'mRNA'}{$mRNA_id}{'cds'}{$cds_index}{'cds_source'} = $source;
-                $gff{$gene_id}{'mRNA'}{$mRNA_id}{'cds'}{$cds_index}{'cds_score'} = $score;
-                $gff{$gene_id}{'mRNA'}{$mRNA_id}{'cds'}{$cds_index}{'cds_phase'} = $phase;
-            } else {
-                die "cannot find matching mRNA record for the CDS $cds_id derived from the mRNA $mRNA_id\n"
-            }
+	    my $cds_id = $attribute{'ID'} // die "CDS record lacks an ID attribute: $_\n";
+	    my $mRNA_id = $attribute{'Parent'} // die "CDS record lacks a Parent attribute: $_\n";
+	    if (defined $mRNA_gene{$mRNA_id} && exists $gff{$mRNA_gene{$mRNA_id}}{'mRNA'}{$mRNA_id}) {
+		my $parent_gene_id = $mRNA_gene{$mRNA_id};
+		my $cds_index = $start;
+		$gff{$parent_gene_id}{'mRNA'}{$mRNA_id}{'cds'}{$cds_index}{'cds_chr'} = $chr;
+		$gff{$parent_gene_id}{'mRNA'}{$mRNA_id}{'cds'}{$cds_index}{'cds_start'} = $start;
+		$gff{$parent_gene_id}{'mRNA'}{$mRNA_id}{'cds'}{$cds_index}{'cds_end'} = $end;
+		$gff{$parent_gene_id}{'mRNA'}{$mRNA_id}{'cds'}{$cds_index}{'cds_strand'} = $strand;
+		$gff{$parent_gene_id}{'mRNA'}{$mRNA_id}{'cds'}{$cds_index}{'cds_source'} = $source;
+		$gff{$parent_gene_id}{'mRNA'}{$mRNA_id}{'cds'}{$cds_index}{'cds_score'} = $score;
+		$gff{$parent_gene_id}{'mRNA'}{$mRNA_id}{'cds'}{$cds_index}{'cds_phase'} = $phase;
+	    } else {
+		die "cannot find matching mRNA record for the CDS $cds_id derived from the mRNA $mRNA_id\n"
+	    }
 	}
     }
     return %gff;
 }
 
+sub parse_attributes {
+    my $attributes = shift @_;
+    my %attribute = map {
+	my ($key, $value) = split /=/, $_, 2;
+	defined $value ? ($key => $value) : ();
+    } split /;/, $attributes;
+    return %attribute;
+}

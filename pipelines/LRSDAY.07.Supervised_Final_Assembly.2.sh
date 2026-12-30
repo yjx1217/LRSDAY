@@ -7,9 +7,9 @@ PATH=$gnuplot_dir:$PATH
 
 #######################################
 # set project-specific variables
-prefix="CPG_1a" # The file name prefix (only allowing strings of alphabetical letters, numbers, and underscores) for the processing sample. Default = "CPG_1a" for the testing example.          
+prefix="$1" # Required sample prefix.
 
-genome="./../06.Mitochondrial_Genome_Assembly_Improvement/$prefix.assembly.mt_improved.fa" # The file path of the input genome assembly.
+genome="$prefix.assembly.rescaffolded.fa" # Input genome in the current directory.
 dotplot="yes" # Whether to plot genome-wide dotplot based on the comparison with the reference genome below. Use "yes" if prefer to plot, otherwise use "no". Default = "yes".
 ref_genome_raw="./../00.Reference_Genome/S288C.ASM205763v1.fa" # The path of the raw reference genome, only needed when dotplot="yes" or vcf="yes".
 threads=8 # The number of threads to use. Default = 8.
@@ -69,8 +69,16 @@ fi
 # generate genome-wide dotplot
 if [[ $dotplot == "yes" ]]
 then
-    $mummer4_dir/mummerplot --large --postscript $prefix.assembly.final.delta_filter -p $prefix.assembly.final.filter
-    perl $LRSDAY_HOME/scripts/fine_tune_gnuplot.pl -i $prefix.assembly.final.filter.gp -o $prefix.assembly.final.filter_adjust.gp -r ref_genome.fa -q $prefix.assembly.final.fa
+    # "none" retains the legacy plot; custom FASTA must match this reference exactly.
+    ref_centromeres="${REF_CENTROMERES_FASTA:-$LRSDAY_HOME/data/S288C.centromere.fa}"
+    plot_options=(--large --postscript)
+    if [[ "$ref_centromeres" != "none" ]]; then
+        plot_options+=(-R "$ref_genome_raw" -Q "$prefix.assembly.final.fa")
+    fi
+    "$mummer4_dir/mummerplot" "${plot_options[@]}" $prefix.assembly.final.delta_filter -p $prefix.assembly.final.filter
+    perl $LRSDAY_HOME/scripts/fine_tune_gnuplot.pl -i $prefix.assembly.final.filter.gp -o $prefix.assembly.final.filter_adjust.gp -r ref_genome.fa -q $prefix.assembly.final.fa \
+        --centromeres "$ref_centromeres" \
+        --centromere-table "$prefix.assembly.final.reference_centromeres.tsv"
     $gnuplot_dir/gnuplot < $prefix.assembly.final.filter_adjust.gp
 fi
 

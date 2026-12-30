@@ -29,7 +29,13 @@ $ucsc_dir/pslScore  $prefix.$feature_type.blat.filtered.psl | sort -nk5 -r > $pr
 perl $LRSDAY_HOME/scripts/psl2gff3.pl -i $prefix.$feature_type.blat.filtered.psl -o $prefix.$feature_type.raw.gff3 -ft $feature_type -t $prefix -r $prefix.assembly.nuclear_genome.tidy.fa -l $length_cutoff_for_completeness --query_as_parent --query_as_feature_suffix
 perl $LRSDAY_HOME/scripts/tidy_maker_gff3.pl -i $prefix.$feature_type.raw.gff3 -r $prefix.assembly.nuclear_genome.tidy.fa -o $prefix.nuclear_genome.$feature_type.gff3 -t $prefix --preserve_parent
 perl $LRSDAY_HOME/scripts/gff2seq_simple.pl -r $prefix.assembly.nuclear_genome.tidy.fa -g $prefix.nuclear_genome.$feature_type.gff3 -o $prefix.nuclear_genome.$feature_type.fa
-$muscle_dir/muscle -in $prefix.nuclear_genome.$feature_type.fa -out $prefix.nuclear_genome.$feature_type.aln.fa
+if [[ -s "$prefix.nuclear_genome.$feature_type.fa" ]]
+then
+    "$muscle_dir/muscle" -in "$prefix.nuclear_genome.$feature_type.fa" -out "$prefix.nuclear_genome.$feature_type.aln.fa"
+else
+    echo "LRSDAY warning: No Y-prime elements passed the filters; the GFF3 has no feature records and the FASTA is empty, so MUSCLE alignment was skipped." >&2
+    : > "$prefix.nuclear_genome.$feature_type.aln.fa"
+fi
 
 # clean up intermediate files
 if [[ $debug == "no" ]]

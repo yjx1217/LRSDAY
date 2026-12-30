@@ -18,6 +18,8 @@ GetOptions('input|i:s' => \$input, # input file
 	   'genetic_code_table|t:s' => \$genetic_code_table, # "1" for the standard code and "3" for the yeast mitochondrial code.
 	   'prefix|p:s' => \$prefix); # file name prefix for output files
 
+my %genetic_code = initialize_genetic_code();
+
 my $input_fh = read_file($input);
 my @input = ();
 my %input = ();
@@ -135,15 +137,18 @@ sub translate {
     my ($genetic_code_table, $dna) = @_;
     my $protein = "";
     for (my $i = 0; $i < (length($dna) - 2); $i += 3) {
-	$protein .= codon2aa($genetic_code_table, substr($dna, $i, 3));
+	my $codon = uc substr($dna, $i, 3);
+	if (exists $genetic_code{$genetic_code_table}{$codon}) {
+	    $protein .= $genetic_code{$genetic_code_table}{$codon};
+	} else {
+	    $protein .= 'X';
+	}
     }
     return $protein;
 }
 
 
-sub codon2aa {
-    my ($genetic_code_table, $codon) = @_;
-    $codon = uc $codon;
+sub initialize_genetic_code {
     my %genetic_code = ();
     %{$genetic_code{"1"}} = (
 	'TCA' => 'S',    # Serine
@@ -333,11 +338,5 @@ sub codon2aa {
 	}
     }
     
-    if (exists $genetic_code{$genetic_code_table}{$codon}) {
-        return $genetic_code{$genetic_code_table}{$codon};
-    } else {
-	#print STDERR "Bad codon \"$codon\"!!\n";
-	return 'X';
-    }
+    return %genetic_code;
 }
-

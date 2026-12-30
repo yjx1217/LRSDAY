@@ -29,12 +29,56 @@ perl $LRSDAY_HOME/scripts/select_fasta_by_list.pl -i $genome_assembly -l $genome
 # perl $LRSDAY_HOME/scripts/select_fasta_by_list.pl -i $genome_assembly -l $genome_tag.assembly.chrMT.list -m normal -o $genome_tag.assembly.mitochondrial_genome.fa
 perl $LRSDAY_HOME/scripts/tidy_fasta.pl -i $genome_tag.assembly.nuclear_genome.fa -o $genome_tag.assembly.nuclear_genome.tidy.fa
 
-cp $maker_opts maker_opts.ctl
-cp $LRSDAY_HOME/misc/maker_exe.ctl .
-cp $LRSDAY_HOME/misc/maker_bopts.ctl .
-cp $LRSDAY_HOME/misc/maker_evm.ctl .
+module_dir=$(pwd -P)
+maker_work_dir=$(mktemp -d "$module_dir/.lrsday-maker.${genome_tag}.XXXXXX") || {
+    echo "Failed to create a MAKER work directory for $genome_tag" >&2
+    exit 1
+}
+cleanup_maker_work_dir () {
+    rm -rf -- "$maker_work_dir"
+}
+trap cleanup_maker_work_dir EXIT
 
-$maker_dir/maker -fix_nucleotides -genome $genome_tag.assembly.nuclear_genome.tidy.fa -cpus $threads -base $genome_tag
+cp -- "$maker_opts" "$maker_work_dir/maker_opts.ctl" || exit 1
+cp -- "$LRSDAY_HOME/misc/maker_exe.ctl" "$maker_work_dir/maker_exe.ctl" || exit 1
+cp -- "$LRSDAY_HOME/misc/maker_bopts.ctl" "$maker_work_dir/maker_bopts.ctl" || exit 1
+cp -- "$LRSDAY_HOME/misc/maker_evm.ctl" "$maker_work_dir/maker_evm.ctl" || exit 1
+
+if (
+    cd -- "$maker_work_dir"
+    export PERL_INLINE_DIRECTORY="$maker_work_dir/_Inline"
+    "$maker_dir/maker" \
+        -fix_nucleotides \
+        -genome "$module_dir/$genome_tag.assembly.nuclear_genome.tidy.fa" \
+        -cpus "$threads" \
+        -base "$genome_tag"
+)
+then
+    :
+else
+    status=$?
+    echo "MAKER failed for $genome_tag with exit status $status" >&2
+    exit "$status"
+fi
+
+maker_output_dir="$genome_tag.maker.output"
+maker_index="$maker_work_dir/$maker_output_dir/${genome_tag}_master_datastore_index.log"
+[[ -s $maker_index ]] || {
+    echo "MAKER datastore index is missing or empty: $maker_index" >&2
+    exit 1
+}
+[[ ! -e "$module_dir/$maker_output_dir" ]] || {
+    echo "MAKER output destination already exists: $module_dir/$maker_output_dir" >&2
+    exit 1
+}
+mv -- "$maker_work_dir/$maker_output_dir" "$module_dir/$maker_output_dir" || exit 1
+if [[ $debug == "no" ]]
+then
+    cleanup_maker_work_dir
+else
+    echo "Retained MAKER control and Inline work directory: $maker_work_dir"
+fi
+trap - EXIT
 
 # $maker_dir/fasta_merge -d $genome_tag.maker.output/${genome_tag}_master_datastore_index.log -o $genome_tag.nuclear_genome.maker.fasta
 $maker_dir/gff3_merge -d $genome_tag.maker.output/${genome_tag}_master_datastore_index.log -n -g -o $genome_tag.nuclear_genome.maker.raw.gff3
@@ -143,8 +187,6 @@ then
     rm $genome_tag.nuclear_genome.gff3.tmp
     rm $genome_tag.nuclear_genome.maker.combined.gff3
     rm $genome_tag.nuclear_genome.snoRNA_filtered.gff3
-    rm -rf _Inline
-    rm *.ctl
 fi
 
 ############################

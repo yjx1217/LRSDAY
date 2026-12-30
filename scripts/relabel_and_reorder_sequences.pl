@@ -24,24 +24,42 @@ my %input = parse_fasta_file($input_fh);
 
 my $modification_fh = read_file($modification);
 
-my $output_fh = write_file($output);
-
+my @instructions;
+my %output_names;
 while (<$modification_fh>) {
     chomp;
+    s/\r$//;
     /^#/ and next;
     /^\s*$/ and next;
+    my ($old_name, $orientation, $new_name);
     if ($_ =~ /,/) {
-	my ($old_name, $orientation, $new_name) = split /,/;
-	my $seq = $input{$old_name};
-	if ($orientation eq '-') {
-	    $seq  = revcom($seq);
-	}
-	print $output_fh ">$new_name\n$seq\n";
+        my @fields = split /,/, $_, -1;
+        die "Invalid modification row $. in $modification: expected old_id,+/-,new_id\n"
+            unless @fields == 3 && $fields[1] =~ /^[+-]$/;
+        ($old_name, $orientation, $new_name) = @fields;
+        $new_name = $old_name if $new_name eq '';
     } else {
-	my $name = $_;
-	my $seq = $input{$name};
-	print $output_fh ">$name\n$seq\n";
+        ($old_name, $orientation, $new_name) = ($_, '+', $_);
     }
+    die "Modification row $. in $modification: source ID '$old_name' is absent from $input. " .
+        "Column 1 must match the input FASTA ID exactly; use the list reviewed for this assembly.\n"
+        unless exists $input{$old_name};
+    die "Modification row $. in $modification: source ID '$old_name' has an empty sequence in $input\n"
+        unless length $input{$old_name};
+    die "Invalid output ID '$new_name' at row $. in $modification\n"
+        unless $new_name =~ /^\S+$/;
+    die "Duplicate output ID '$new_name' at row $. in $modification\n" if $output_names{$new_name}++;
+    push @instructions, [$old_name, $orientation, $new_name];
+}
+die "No sequence instructions in $modification\n" unless @instructions;
+
+# Validate the complete list before creating/truncating any output.
+my $output_fh = write_file($output);
+for my $instruction (@instructions) {
+    my ($old_name, $orientation, $new_name) = @$instruction;
+    my $seq = $input{$old_name};
+    $seq = revcom($seq) if $orientation eq '-';
+    print $output_fh ">$new_name\n$seq\n";
 }
 
 
@@ -74,14 +92,17 @@ sub parse_fasta_file {
     my $flag = 0;
     while (<$fh>) {
         chomp;
+        s/\r$//;
         if(/^\s*$/) {
             next;
         } elsif (/^\s*\#/) {
             next;
         } elsif (/^>(\S+)/) {
             $seq_name = $1;
+            die "Duplicate FASTA ID '$seq_name' in $input\n" if exists $seq{$seq_name};
             $seq{$seq_name} = "";
         } else {
+            die "Sequence before a FASTA header in $input\n" unless length $seq_name;
             $seq{$seq_name} .= $_;
         }
     }

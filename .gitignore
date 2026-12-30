@@ -1,1 +1,8 @@
 .DS_Store
+/proj_template_arg
+tests
+tasks
+checks
+__pycache__
+.agents
+AGENTS.md

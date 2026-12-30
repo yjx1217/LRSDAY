@@ -40,13 +40,17 @@ else
     
     perl $LRSDAY_HOME/scripts/tidy_fasta.pl -i $prefix.assembly.mitochondrial_genome.fa -o $prefix.assembly.mitochondrial_genome.tidy.fa
 
-    mkdir tmp
+    mfannot_tmp=$(mktemp -d "${TMPDIR:-/tmp}/lrsday-mfannot.${prefix}.XXXXXX")
+    cleanup_mfannot_tmp () {
+        rm -rf -- "$mfannot_tmp"
+    }
+    trap cleanup_mfannot_tmp EXIT
 
     $mfannot_dir/mfannot \
 	--genetic $genetic_code_table \
 	--outputfile $prefix.mitochondrial_genome.mfannot.out.txt \
 	--logfile $prefix.mitochondrial_genome.mfannot.log \
-	--T $(pwd)/tmp \
+	--T "$mfannot_tmp" \
 	$prefix.assembly.mitochondrial_genome.tidy.fa
 
     $trnascan_dir/tRNAscan-SE -D -g $trnascan_dir/../gcode.ystmito $prefix.assembly.mitochondrial_genome.tidy.fa  -o $prefix.assembly.mitochondrial_genome.trnascan.out.txt
@@ -65,10 +69,14 @@ else
     # clean up intermediate files
     if [[ $debug == "no" ]]
     then
-	rm -r tmp
 	rm -r $prefix.mitochondrial_genome.pre_sort.gff3
 	rm -r $prefix.assembly.mitochondrial_genome.fa
+        cleanup_mfannot_tmp
+    else
+        echo "Retained MFAnnot scratch directory: $mfannot_tmp"
     fi
+
+    trap - EXIT
 fi
 
 ############################

@@ -18,16 +18,81 @@ debug="no" # Whether to keep intermediate files for debugging. Use "yes" if pref
 TE_lib="$LRSDAY_HOME/data/TE_lib.v20221221.tidy.fa"
 TE_lib_LTRonly="$LRSDAY_HOME/data/TE_lib.v20221221.LTRonly.tidy.fa"
 
+[[ "$prefix" =~ ^[A-Za-z0-9_]+$ ]] || {
+    echo "Invalid prefix: $prefix" >&2
+    exit 2
+}
+module_dir=$(pwd -P)
+module11_lock="$module_dir/.${prefix}.LRSDAY.11.lock"
+if ! mkdir -- "$module11_lock"
+then
+    echo "Another same-prefix Module 11 run may be active, or a stale lock exists: $module11_lock" >&2
+    exit 1
+fi
+cleanup_module11_lock () {
+    if [[ -d "$module11_lock" && ! -L "$module11_lock" ]]
+    then
+        rmdir -- "$module11_lock"
+    fi
+}
+trap cleanup_module11_lock EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 131' QUIT
+trap 'exit 143' TERM
+
 echo $chrMT_tag | sed -e "s/;/\n/g" > $prefix.assembly.chrMT.list
 perl $LRSDAY_HOME/scripts/select_fasta_by_list.pl -i $genome_assembly -l $prefix.assembly.chrMT.list -m reverse -o $prefix.assembly.nuclear_genome.fa
 perl $LRSDAY_HOME/scripts/tidy_fasta.pl -i $prefix.assembly.nuclear_genome.fa -o $prefix.assembly.nuclear_genome.tidy.fa
-ln -s $prefix.assembly.nuclear_genome.tidy.fa  $prefix.genome.fa
+rm -f -- "$prefix.genome.fa"
+ln -s -- "$prefix.assembly.nuclear_genome.tidy.fa" "$prefix.genome.fa"
 
 $repeatmasker_dir/RepeatMasker -pa $threads -lib $TE_lib  $prefix.genome.fa  -xsmall  -gff
-$reannotate_dir/REannotate_longname  -g -f $LRSDAY_HOME/data/fuzzy_defragmentation.txt  -k $clustalw_dir/clustalw2 -r 0.48764  -d 10000  -t $prefix.genome.fa.out  $prefix.genome.fa
-mv REannotate_output ${prefix}_REannotate_out
+reannotate_out="${prefix}_REannotate_out"
+if [[ -e "$reannotate_out" || -L "$reannotate_out" ]]
+then
+    [[ -d "$reannotate_out" && ! -L "$reannotate_out" ]] || {
+        echo "REannotate destination is not a directory: $reannotate_out" >&2
+        exit 1
+    }
+    echo "Cleaning existing REannotate directory contents: $reannotate_out"
+    (
+        shopt -s dotglob nullglob
+        reannotate_contents=("$reannotate_out"/*)
+        if ((${#reannotate_contents[@]} > 0))
+        then
+            rm -rf -- "${reannotate_contents[@]}"
+        fi
+    )
+else
+    mkdir -- "$reannotate_out"
+fi
 
-cd ${prefix}_REannotate_out 
+(
+    cd -- "$reannotate_out"
+    "$reannotate_dir/REannotate_longname" -g \
+        -f "$LRSDAY_HOME/data/fuzzy_defragmentation.txt" \
+        -k "$clustalw_dir/clustalw2" \
+        -r 0.48764 \
+        -d 10000 \
+        -t "$module_dir/$prefix.genome.fa.out" \
+        "$module_dir/$prefix.genome.fa"
+
+    [[ -d REannotate_output ]] || {
+        echo "REannotate output directory is missing: $reannotate_out/REannotate_output" >&2
+        exit 1
+    }
+    shopt -s dotglob nullglob
+    reannotate_files=(REannotate_output/*)
+    ((${#reannotate_files[@]} > 0)) || {
+        echo "REannotate output directory is empty: $reannotate_out/REannotate_output" >&2
+        exit 1
+    }
+    mv -- "${reannotate_files[@]}" .
+    rmdir -- REannotate_output
+)
+
+cd "$reannotate_out"
 
 perl $LRSDAY_HOME/scripts/parse_REannotate_gff.pl -o $prefix.REannotate.raw.gff
 mv $prefix.REannotate.raw.gff $prefix.REannotate.gff
@@ -134,6 +199,9 @@ fi
 # checking bash exit status
 if [[ $? -eq 0 ]]
 then
+    rm -rf -- "$module_dir/$reannotate_out"
+    cleanup_module11_lock
+    trap - EXIT HUP INT QUIT TERM
     echo ""
     echo "LRSDAY message: This bash script has been successfully processed! :)"
     echo ""
