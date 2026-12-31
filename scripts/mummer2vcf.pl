@@ -35,7 +35,7 @@ print $output_fh "##source=mummer2vcf.pl\n";
 print $output_fh "##reference=$refseq\n";
 print $output_fh "##FILTER=<ID=PASS,Description=\"All filters passed\">\n";
 print $output_fh "##FILTER=<ID=1to1_aln,Description=\"1to1_genome_alignment\">\n";
-print $output_fh "##INFO=<ID=SAMPLE,Number=1 Type=String,Description=\"Samples id\">\n";
+print $output_fh "##INFO=<ID=SAMPLE,Number=1,Type=String,Description=\"Samples id\">\n";
 print $output_fh "##INFO=<ID=type,Number=1,Type=String,Description=\"variant type: SNP or INDEL\">\n";
 print $output_fh "##INFO=<ID=ref_chr,Number=1,Type=String,Description=\"chr in the refrence\">\n";
 print $output_fh "##INFO=<ID=ref_start,Number=1,Type=String,Description=\"start position in the refrence\">\n";
@@ -68,6 +68,12 @@ while (<$input_fh>) {
     my ($ref_pos, $ref_base, $query_base, $query_pos, $buff, $dist, $ref_length, $query_length, $ref_orientation, $query_orientation, $ref_chr, $query_chr) = split /\t/, $_;
     if (($ref_base ne ".") and ($query_base ne ".")) {
 	# this is a SNP
+	if (defined $indel_type) {
+	    if ($type =~ /(INDEL|BOTH)/i) {
+		record_INDEL($output_fh, $indel_type, $indel_ref_chr, $indel_ref_start, $indel_ref_end, $indel_query_chr, $indel_query_start, $indel_query_end, $indel_ref_base, $indel_query_base, $indel_query_orientation);
+	    }
+	    undef $indel_type;
+	}
 	$snp_count++;
 	if ($type =~ /(SNP|BOTH)/i) {
 	    record_SNP($output_fh, $ref_chr, $ref_pos, $ref_base, $query_base, $query_chr, $query_pos, $query_orientation);
@@ -135,11 +141,13 @@ while (<$input_fh>) {
     }
 }
 
-# record the last INDEL                                                                                                               
-if ($type =~ /(INDEL|BOTH)/i) {
-    record_INDEL($output_fh, $indel_type, $indel_ref_chr, $indel_ref_start, $indel_ref_end, $indel_query_chr, $indel_query_start, $indel_query_end, $indel_ref_base, $indel_query_base, $indel_query_orientation);
+# record the last INDEL
+if (defined $indel_type) {
+    if ($type =~ /(INDEL|BOTH)/i) {
+	record_INDEL($output_fh, $indel_type, $indel_ref_chr, $indel_ref_start, $indel_ref_end, $indel_query_chr, $indel_query_start, $indel_query_end, $indel_ref_base, $indel_query_base, $indel_query_orientation);
+    }
+    undef $indel_type;
 }
-undef $indel_type;
 
 
 print "SNP count: $snp_count\n";
